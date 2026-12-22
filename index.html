@@ -31,7 +31,8 @@ h2{font-size:18px;margin:36px 0 8px}
 #hint{padding:8px 16px;text-align:center;font-size:15px;color:var(--soft)}
 #pages{padding:0 12px 260px;overflow-x:auto}
 .page{position:relative;margin:0 auto 16px;background:#fff;box-shadow:0 1px 4px #0003}
-.page canvas{display:block;width:100%;height:100%}
+.page img{display:block;width:100%;height:100%;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;pointer-events:none}
+.fail{padding:40px 24px;font-size:16px}
 .mark .page{cursor:crosshair}
 .cue{position:absolute;transform:translate(-9px,-100%);min-height:0;padding:3px 8px;border:0;border-radius:4px 4px 4px 0;background:var(--red);color:#fff;font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;touch-action:none;opacity:.92}
 .cue::after{content:"";position:absolute;left:0;top:100%;border:solid transparent;border-width:0 9px 9px 0;border-left-color:var(--red);border-left-width:0;border-top:9px solid var(--red);border-bottom:0}
@@ -56,10 +57,10 @@ h2{font-size:18px;margin:36px 0 8px}
 <div id="setup" hidden>
 <div id="linked" hidden><strong>Spotify is connected.</strong> <button id="unlink">Disconnect</button></div>
 <div id="unlinked" hidden><h2>Connect Spotify (once)</h2>
-<ol><li>Sign in at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify’s developer page</a> with a Premium account and choose “Create app”. Any name and description will do. Tick “Web API”.</li>
+<ol><li>On a computer (the button may not show on an iPad), sign in at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify’s developer page</a> with a Premium account and choose “Create app”. Any name and description will do. Tick “Web API”.</li>
 <li>For “Redirect URI”, enter exactly: <code id="redir"></code></li>
 <li>If someone else on your plan made the app, they add your name and Spotify email under “User Management”.</li>
-<li>Copy the app’s “Client ID” and paste it here.</li></ol>
+<li>Back on this device, open the same Spotify page, copy the app’s “Client ID” and paste it here.</li></ol>
 <input id="cid" placeholder="Client ID" aria-label="Client ID" autocomplete="off" autocapitalize="off" spellcheck="false"><button id="connect" class="main">Connect Spotify</button></div>
 </div>
 <label id="drop" class="btn"><strong>Open a PDF part</strong><br>Choose a file, or drop one here<input id="file" type="file" accept="application/pdf,.pdf" style="position:absolute;opacity:0;width:1px"></label>
@@ -67,6 +68,7 @@ h2{font-size:18px;margin:36px 0 8px}
 <h2>Moving to another device</h2>
 <p>“Save a copy” in an open part makes a file holding the music and its markers. Bring it back in here.</p>
 <label class="btn">Open a saved copy <input id="restore" type="file" accept=".json" style="position:absolute;opacity:0;width:1px"></label>
+<p style="color:var(--soft);font-size:14px">Version 2</p>
 <p id="homeMsg" role="status" style="margin-top:16px"></p>
 </section>
 
@@ -126,7 +128,7 @@ function say(t){$('note').textContent=t||'';$('note').hidden=!t}
 
 /* home */
 async function home(){
-  gen++;watch?.disconnect();closePop();part=null;doc?.destroy();doc=null;
+  gen++;clearPages();$('pages').replaceChildren();closePop();part=null;doc?.destroy();doc=null;
   try{ctl?.pause()}catch{}
   if(remote)showSetup();
   $('work').hidden=true;$('home').hidden=false;
@@ -150,7 +152,7 @@ $('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');addPd
 
 async function open(p){
   const g=++gen;
-  try{const L=await lib();doc=await L.getDocument({data:new Uint8Array(await p.pdf.arrayBuffer()),isEvalSupported:false}).promise}
+  try{const L=await lib();doc=await L.getDocument({data:new Uint8Array(await p.pdf.arrayBuffer()),isEvalSupported:false,canvasMaxAreaInBytes:4*12e6}).promise}
   catch(e){$('homeMsg').textContent=e?.name==='PasswordException'?'That PDF is locked with a password.':'That file could not be opened as a PDF.';return}
   if(g!==gen)return;
   part=p;p.used=Date.now();persist();$('homeMsg').textContent='';
@@ -160,22 +162,50 @@ async function open(p){
 }
 
 /* pages */
+let laidOut=0;
 async function layout(){
-  const g=gen,box=$('pages');watch?.disconnect();closePop();
-  const w=Math.min(1100,box.clientWidth-24)*zoom,els=[];
-  for(let i=1;i<=doc.numPages;i++){const pg=await doc.getPage(i);if(g!==gen)return;const v=pg.getViewport({scale:1});const el=document.createElement('div');el.className='page';el.dataset.n=i;el.style.width=w+'px';el.style.height=w*v.height/v.width+'px';els.push(el)}
-  box.replaceChildren(...els);
-  watch=new IntersectionObserver(es=>es.forEach(e=>e.isIntersecting?paint(e.target,w):drop(e.target)),{rootMargin:'1200px'});
-  els.forEach(e=>watch.observe(e));drawCues();
+  const g=gen,n=++laidOut,d=doc,box=$('pages');closePop();
+  const w=Math.min(1100,box.clientWidth-24)*zoom,els=[],at=scrollY/Math.max(1,document.documentElement.scrollHeight);
+  for(let i=1;i<=d.numPages;i++){const pg=await d.getPage(i);if(g!==gen||n!==laidOut)return;const v=pg.getViewport({scale:1});const el=document.createElement('div');el.className='page';el.dataset.n=i;el.style.width=w+'px';el.style.height=w*v.height/v.width+'px';els.push(el)}
+  clearPages();box.replaceChildren(...els);box.dataset.w=w;
+  watch=new IntersectionObserver(es=>{for(const e of es)e.target.near=e.isIntersecting;for(const e of es)if(!e.isIntersecting)drop(e.target);paintNext()},{rootMargin:'900px'});
+  els.forEach(e=>watch.observe(e));drawCues();scrollTo(0,at*document.documentElement.scrollHeight);
 }
-function drop(el){const c=el.querySelector('canvas');if(c){c.width=c.height=0;c.remove()}}
-async function paint(el,w){
-  if(el.querySelector('canvas'))return;const c=document.createElement('canvas');el.prepend(c);
-  const pg=await doc.getPage(+el.dataset.n),v=pg.getViewport({scale:w/pg.getViewport({scale:1}).width*Math.min(2,devicePixelRatio||1)});
-  c.width=v.width;c.height=v.height;pg.render({canvasContext:c.getContext('2d'),viewport:v}).promise.catch(()=>{});
+/* Each page is drawn once on a single shared canvas and kept as an ordinary picture.
+   iPads limit canvas memory and silently wipe canvases that go over it; pictures are safe. */
+const MAXPIX=5e6;let pen=null,task=null,painting=false;
+function drop(el){const m=el.querySelector('img');if(m){URL.revokeObjectURL(m.src);m.remove()}el.querySelector('.fail')?.remove();el.failed=false}
+function clearPages(){watch?.disconnect();watch=null;task?.cancel();document.querySelectorAll('.page').forEach(el=>{el.near=false;drop(el)})}
+async function paintNext(){
+  if(painting)return;painting=true;
+  try{for(;;){
+    const mid=innerHeight/2,gap=e=>{const b=e.getBoundingClientRect();return b.top>mid?b.top-mid:b.bottom<mid?mid-b.bottom:0};
+    const el=[...document.querySelectorAll('.page')].filter(e=>e.near&&!e.failed&&!e.querySelector('img')).sort((a,b)=>gap(a)-gap(b))[0];
+    if(!el||!doc)break;
+    try{await paint(el)}catch(e){if(el.near&&el.isConnected&&e?.name!=='RenderingCancelledException')fail(el,e)}
+  }}finally{painting=false}
+}
+function fail(el,e){
+  el.failed=true;const d=document.createElement('div'),b=document.createElement('button');d.className='fail';d.textContent='This page could not be drawn ('+(e?.message||e)+'). ';
+  b.textContent='Try again';b.onclick=v=>{v.stopPropagation();drop(el);paintNext()};d.append(b);el.prepend(d);
+}
+async function paint(el){
+  const pg=await doc.getPage(+el.dataset.n),one=pg.getViewport({scale:1}),w=parseFloat(el.style.width);
+  let scale=Math.min(w/one.width*Math.min(2,devicePixelRatio||1),Math.sqrt(MAXPIX/(one.width*one.height)));
+  for(let tries=0;;tries++){
+    const v=pg.getViewport({scale});pen??=document.createElement('canvas');pen.width=v.width;pen.height=v.height;
+    const c=pen.getContext('2d');
+    try{task=pg.render({canvasContext:c,viewport:v});await task.promise}finally{task=null;pg.cleanup()}
+    /* a wiped or refused canvas reads back as transparent; a drawn page never does */
+    const good=c.getImageData(0,0,1,1).data[3]===255&&c.getImageData(pen.width-1,pen.height-1,1,1).data[3]===255;
+    const blob=good&&await new Promise(ok=>pen.toBlob(ok,'image/png'));
+    pen.width=pen.height=0;
+    if(blob){if(!el.near||!el.isConnected)return;const m=new Image();m.alt='Page '+el.dataset.n;m.draggable=false;m.src=URL.createObjectURL(blob);el.prepend(m);return}
+    pen=null;if(tries===2)throw Error('not enough memory');scale/=1.6;
+  }
 }
 $('zi').onclick=()=>{zoom=Math.min(2.5,zoom*1.2);layout()};$('zo').onclick=()=>{zoom=Math.max(.4,zoom/1.2);layout()};
-let rz;addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>doc&&layout(),250)});
+let rz;addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>{const b=$('pages');if(doc&&!$('work').hidden&&Math.abs(Math.min(1100,b.clientWidth-24)*zoom-b.dataset.w)>1)layout()},250)});
 
 /* markers */
 function ordered(){
@@ -290,7 +320,7 @@ async function connect(){
 async function token(body){
   const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(body)});
   const j=await r.json().catch(()=>({}));
-  if(!r.ok){if(j.error==='invalid_grant')keep({id:auth.id});throw Error(j.error_description||j.error||'sign-in failed')}
+  if(!r.ok){if(j.error==='invalid_grant'&&body.grant_type==='refresh_token'){keep({id:auth.id});throw Error('Your Spotify sign-in has run out, which happens about every six months. Go to “All parts” and tap “Connect Spotify”. Your parts and markers are safe.')}throw Error(j.error_description||j.error||'sign-in failed')}
   keep({id:auth.id,access:j.access_token,refresh:j.refresh_token||auth.refresh,until:Date.now()+(j.expires_in-60)*1000});
 }
 async function finishSignIn(){
